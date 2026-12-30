@@ -18,7 +18,11 @@ class CashierBoxOut(BaseModel):
     upi_to_bank: Decimal = Decimal(0)  # sale / repayment UPI sent on to a bank on this date
     # Money put into the box on this date (debtor paid back, creditor lent, bank withdrawal).
     received: Decimal = Decimal(0)
-    # opening + collected + repaid + received − expenses − deposited − upi_to_bank
+    # Starting cash, owner's money, staff advances and salaries on this date.
+    other_in: Decimal = Decimal(0)
+    other_out: Decimal = Decimal(0)
+    # opening + collected + repaid + received + other_in
+    # − expenses − deposited − upi_to_bank − other_out
     closing: Decimal
     # Physical hand cash only (excludes UPI): cash collected + cash repaid + cash received
     # − cash expenses − cash deposits.

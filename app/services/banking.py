@@ -31,6 +31,7 @@ from app.schemas.banking import (
     VendorOut,
     VendorUpdate,
 )
+from app.services import ledger
 from app.services.transfers import (
     bank_account_balances,
     person_flows,
@@ -68,7 +69,7 @@ async def create_bank(db: AsyncSession, data: BankCreate) -> Bank:
     row = Bank(name=data.name, is_active=True)
     db.add(row)
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name) from exc
@@ -85,7 +86,7 @@ async def update_bank(db: AsyncSession, bank_id: uuid.UUID, data: BankUpdate) ->
     if data.is_active is not None:
         row.is_active = data.is_active
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name or "") from exc
@@ -142,7 +143,7 @@ async def create_bank_account(db: AsyncSession, data: BankAccountCreate) -> Bank
         is_active=True,
     )
     db.add(row)
-    await db.commit()
+    await ledger.commit(db)
     await db.refresh(row)
     return await _to_account_out(db, row)
 
@@ -161,7 +162,7 @@ async def update_bank_account(
         row.opening_balance = data.opening_balance
     if data.is_active is not None:
         row.is_active = data.is_active
-    await db.commit()
+    await ledger.commit(db)
     await db.refresh(row)
     return await _to_account_out(db, row)
 
@@ -194,7 +195,7 @@ async def create_vendor(db: AsyncSession, data: VendorCreate) -> VendorOut:
     row = Vendor(name=data.name, opening_balance=data.opening_balance, is_active=True)
     db.add(row)
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name) from exc
@@ -215,7 +216,7 @@ async def update_vendor(
     if data.is_active is not None:
         row.is_active = data.is_active
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name or "") from exc
@@ -266,7 +267,7 @@ async def create_person(db: AsyncSession, data: PersonCreate) -> PersonOut:
     )
     db.add(row)
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name) from exc
@@ -297,7 +298,7 @@ async def update_person(
     if data.is_active is not None:
         row.is_active = data.is_active
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise NameAlreadyExists(data.name or "") from exc

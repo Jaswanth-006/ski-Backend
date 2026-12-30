@@ -139,6 +139,6 @@ async def sales_report(
     current_user: User = Depends(require_roles(*_OFFICE)),
     db: AsyncSession = Depends(get_replica_db),
 ) -> SalesReportOut:
-    """Sales per day; the owner also gets profit / loss (sales − purchases − expenses)."""
+    """Sales per day; the owner also gets profit / loss (after the cost of what was sold)."""
     with_profit = current_user.role == "super_admin"
     return await reports_service.sales_report(db, start, end, with_profit)

@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.clock import business_today
 from app.db.models import CylinderType, Inventory, StockLedger
 from app.schemas.inventory import InventoryOut, StockIntakeLine
-from app.services import audit
+from app.services import audit, ledger, stock
 
 
 class InvalidCylinderType(Exception):
@@ -61,6 +61,7 @@ async def record_intake(
 ) -> None:
     bd = business_date or business_today()
     entry_id = uuid.uuid4()
+    await stock.lock(db)
     try:
         for line in lines:
             db.add(
@@ -97,7 +98,7 @@ async def record_intake(
                 ]
             },
         )
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidCylinderType("one or more cylinder types are invalid") from exc
@@ -112,7 +113,8 @@ async def adjust_inventory(
 ) -> InventoryOut | None:
     """Correct a count with optimistic locking (Phase 2-B). Returns None if there is no
     inventory row yet; raises StaleVersion if the submitted version is out of date."""
-    inv = await db.get(Inventory, cylinder_type_id)
+    await stock.lock(db)
+    inv = await db.get(Inventory, cylinder_type_id, with_for_update=True, populate_existing=True)
     if inv is None:
         return None
     if inv.version != expected_version:
@@ -140,7 +142,7 @@ async def adjust_inventory(
         old={"quantity": new_quantity - delta},
         new={"quantity": new_quantity},
     )
-    await db.commit()
+    await ledger.commit(db)
 
     ct = await db.get(CylinderType, cylinder_type_id)
     assert ct is not None

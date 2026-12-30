@@ -27,8 +27,9 @@ def test_root() -> None:
 def test_docs_and_metrics_private_in_production() -> None:
     from app.core.config import Settings
 
-    prod = Settings(environment="production")
+    secret = "x" * 32
+    prod = Settings(environment="production", jwt_secret=secret)
     assert prod.docs_enabled is False
-    assert Settings(environment="production", api_docs=True).docs_enabled is True
+    assert Settings(environment="production", jwt_secret=secret, api_docs=True).docs_enabled is True
     assert Settings(environment="dev").docs_enabled is True
     assert "env" not in client.get("/").json()

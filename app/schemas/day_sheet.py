@@ -6,7 +6,9 @@ import datetime as dt
 import uuid
 from decimal import Decimal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+
+from app.schemas.sales import Amount0
 
 
 class Denomination(BaseModel):
@@ -72,6 +74,13 @@ class AgencyExpense(BaseModel):
     note: str | None
 
 
+class DayClose(BaseModel):
+    """Notes counted in the cashier box at the end of the day."""
+
+    counted_cash: Amount0 | None = None
+    note: str | None = Field(default=None, max_length=280)
+
+
 class DaySheetOut(BaseModel):
     business_date: dt.date
     is_closed: bool
@@ -87,3 +96,6 @@ class DaySheetOut(BaseModel):
     # Agency expenses (no delivery boy); with the boys' expenses they make expenses_total.
     agency_expenses: list[AgencyExpense] = []
     agency_expense_total: Decimal = Decimal(0)
+    expected_cash: Decimal = Decimal(0)  # notes that should be in the box at the end of the day
+    counted_cash: Decimal | None = None  # notes counted when the day was closed
+    cash_note: str | None = None

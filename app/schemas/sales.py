@@ -5,8 +5,9 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 
 class SaleLineIn(BaseModel):
@@ -19,6 +20,12 @@ class SaleLineIn(BaseModel):
 def to_paise(v: Decimal) -> Decimal:
     """Money arrives as JSON numbers (binary floats); keep it to whole paise."""
     return Decimal(v).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+# An amount typed in for an entry: at least one paisa, never a fraction of one.
+Amount = Annotated[Decimal, Field(ge=Decimal("0.01")), AfterValidator(to_paise)]
+
+Amount0 = Annotated[Decimal, Field(ge=0), AfterValidator(to_paise)]
 
 
 class SaleExpenseIn(BaseModel):

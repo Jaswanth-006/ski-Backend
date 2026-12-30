@@ -201,4 +201,9 @@ class SalesReportOut(BaseModel):
     # Owner only (None for office): sales − ac4 purchases − expenses over the range.
     purchases: Decimal | None = None
     expenses: Decimal | None = None
-    profit: Decimal | None = None  # below zero = loss
+    cost_of_sales: Decimal | None = None  # what the cylinders sold had cost
+    salaries: Decimal | None = None
+    other_income: Decimal | None = None  # bank interest, commission
+    stock_losses: Decimal | None = None  # damaged, lost or corrected stock
+    # sales + other income − cost of sales − losses − salaries − expenses; below zero = loss
+    profit: Decimal | None = None

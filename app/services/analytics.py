@@ -16,6 +16,7 @@ from app.schemas.analytics import (
     CylinderMovementRow,
     EodOut,
 )
+from app.services.ledger import statements
 
 _CYL = text(
     "SELECT COALESCE(SUM(sl.qty), 0) FROM sale_lines sl JOIN sales s ON s.id = sl.sale_id "
@@ -54,8 +55,9 @@ async def eod(db: AsyncSession, on_date: dt.date, include_net_profit: bool) -> E
     expenses_total = Decimal(await db.scalar(_EXP, params) or 0)
     sales_total = Decimal(await db.scalar(_SALES, params) or 0)
     balance_total = Decimal(await db.scalar(_BALANCE, params) or 0)
-    # Not true profit — cost prices aren't recorded — but sales less the day's expenses.
-    net_profit = sales_total - expenses_total
+    net_profit = None
+    if include_net_profit:
+        net_profit = (await statements.profit_loss(db, on_date, on_date)).net_profit
 
     return EodOut(
         business_date=on_date,
@@ -66,7 +68,7 @@ async def eod(db: AsyncSession, on_date: dt.date, include_net_profit: bool) -> E
         expenses_total=expenses_total,
         sales_total=sales_total,
         balance_total=balance_total,
-        net_profit=net_profit if include_net_profit else None,
+        net_profit=net_profit,
     )
 
 

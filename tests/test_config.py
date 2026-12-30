@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from app.core.config import _normalize_asyncpg_url
+import pytest
+from app.core.config import Settings, _normalize_asyncpg_url
 
 
 def test_neon_url_is_made_asyncpg_safe() -> None:
@@ -25,3 +26,8 @@ def test_plain_local_url_is_untouched() -> None:
 def test_non_asyncpg_and_empty_pass_through() -> None:
     assert _normalize_asyncpg_url(None) is None
     assert _normalize_asyncpg_url("redis://x") == "redis://x"
+
+
+def test_production_refuses_the_public_default_secret() -> None:
+    with pytest.raises(ValueError, match="JWT_SECRET"):
+        Settings(environment="production", jwt_secret="dev-insecure-secret")

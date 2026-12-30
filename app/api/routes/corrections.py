@@ -37,6 +37,7 @@ async def _run[T](call: Awaitable[T]) -> T:
         service.EntryOwnedBySale,
         service.EntryOwnedByRepayment,
         service.EntryOwnedByPurchase,
+        service.EntryOwnedByCheque,
         service.StockWouldGoNegative,
     ) as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc

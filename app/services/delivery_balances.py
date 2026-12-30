@@ -15,7 +15,7 @@ from app.schemas.delivery_balances import (
     DeliveryBalanceEntryOut,
     DeliveryBalanceSummaryOut,
 )
-from app.services import audit, transfers
+from app.services import audit, ledger, transfers
 
 
 def _entry_out(b: DeliveryBalance) -> DeliveryBalanceEntryOut:
@@ -76,7 +76,7 @@ async def create_entry(
             "upi_account_id": str(data.upi_account_id) if data.upi_account_id else None,
         },
     )
-    await db.commit()
+    await ledger.commit(db)
     await db.refresh(entry)
     return _entry_out(entry)
 

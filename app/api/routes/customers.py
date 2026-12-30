@@ -7,7 +7,7 @@ import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, get_db, require_roles
+from app.api.deps import get_db, require_roles
 from app.db.models import User
 from app.schemas.customer import CustomerCreate, CustomerOut, CustomerUpdate
 from app.services import audit
@@ -19,7 +19,7 @@ router = APIRouter(tags=["customers"])
 @router.get("/customers", response_model=list[CustomerOut])
 async def list_customers(
     active_only: bool = True,
-    _: User = Depends(get_current_user),
+    _: User = Depends(require_roles("super_admin", "office_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> list[CustomerOut]:
     return await customers_service.list_customers(db, active_only=active_only)

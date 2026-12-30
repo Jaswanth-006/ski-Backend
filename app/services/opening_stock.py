@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Inventory, StockLedger, User
 from app.schemas.opening_stock import OpeningStockLine, OpeningStockOut, OpeningStockRow
-from app.services import audit, stock
+from app.services import audit, ledger, stock
 
 
 class OpeningWouldGoNegative(Exception):
@@ -35,7 +35,7 @@ class InvalidItem(Exception):
 _ROWS = text(
     """
     SELECT ct.id AS cylinder_type_id, NULL::uuid AS accessory_id, c.condition, ct.label,
-           ct.code AS sort, COALESCE(SUM(sl.delta), 0) AS qty
+           ct.code AS sort, COALESCE(SUM(sl.delta), 0) AS qty, MAX(sl.unit_cost) AS unit_cost
     FROM cylinder_types ct
     CROSS JOIN (VALUES ('full'), ('empty')) AS c(condition)
     LEFT JOIN stock_ledger sl ON sl.reason = 'opening' AND sl.cylinder_type_id = ct.id
@@ -43,7 +43,8 @@ _ROWS = text(
     WHERE ct.is_active
     GROUP BY ct.id, ct.label, ct.code, c.condition
     UNION ALL
-    SELECT NULL::uuid, a.id, NULL, a.name, '~' || a.name, COALESCE(SUM(sl.delta), 0)
+    SELECT NULL::uuid, a.id, NULL, a.name, '~' || a.name, COALESCE(SUM(sl.delta), 0),
+           MAX(sl.unit_cost)
     FROM accessories a
     LEFT JOIN stock_ledger sl ON sl.reason = 'opening' AND sl.accessory_id = a.id
     WHERE a.is_active
@@ -65,6 +66,7 @@ async def get_opening(db: AsyncSession) -> OpeningStockOut:
             condition=r["condition"],
             label=r["label"],
             qty=int(r["qty"]),
+            unit_cost=r["unit_cost"],
         )
         for r in (await db.execute(_ROWS)).mappings().all()
     ]
@@ -90,13 +92,17 @@ async def set_opening(
         if line.accessory_id is not None and line.accessory_id not in acc_ids:
             raise InvalidItem("unknown accessory")
 
+    await stock.lock(db)
     old_rows = list(await db.scalars(select(StockLedger).where(StockLedger.reason == "opening")))
     old: dict[stock.StockKey, int] = defaultdict(int)
     for r in old_rows:
         old[(r.cylinder_type_id, r.accessory_id, r.condition)] += r.delta
+    costs = {(r.cylinder_type_id, r.accessory_id, r.condition): r.unit_cost for r in old_rows}
     new: dict[stock.StockKey, int] = defaultdict(int)
     for line in lines:
         new[_key(line)] += line.qty
+        if line.unit_cost is not None:
+            costs[_key(line)] = line.unit_cost
 
     touched = set(old) | set(new)
     before = await stock.lock_stock(db, touched)
@@ -112,6 +118,7 @@ async def set_opening(
                     condition=key[2],
                     delta=qty,
                     reason="opening",
+                    unit_cost=costs.get(key),
                     business_date=day,
                     note="opening stock",
                     created_by=actor.id,
@@ -151,8 +158,9 @@ async def set_opening(
         new={
             "as_of": str(as_of),
             "items": {str(k): v for k, v in new.items() if v},
+            "unit_costs": {str(k): str(v) for k, v in costs.items() if v is not None},
             "reason": reason,
         },
     )
-    await db.commit()
+    await ledger.commit(db)
     return await get_opening(db)

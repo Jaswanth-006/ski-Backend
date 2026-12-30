@@ -26,6 +26,8 @@ from app.schemas.reports import (
     SalesReportRow,
     StockReportRow,
 )
+from app.services.ledger import statements
+from app.services.ledger.accounts import OTHER_INCOME, SALARIES
 from app.services.sales import SALE_CHARGE_NOTE
 
 # Per cylinder type and condition. Sales and their cancellations ('reversal') together are
@@ -272,19 +274,50 @@ async def expense_item_ledger(
 # ---------------------------------------------------------------- deposits
 
 # Each deposit touches two places: its source (money out) and its destination (money in).
-_DEPOSIT_SIDES = """
+# Deposits, plus everything else that moved a bank account: expenses paid from it, owner's
+# money, staff advances and salaries.
+MOVES = """(
+    SELECT id, business_date, amount, method, note, created_at, source_kind,
+           source_bank_account_id, source_person_id, source_vendor_id, dest_kind,
+           dest_vendor_id, dest_bank_account_id, dest_person_id, dest_person_name
+    FROM transfers
+    UNION ALL
+    SELECT e.id, e.business_date, e.amount, e.method,
+           ei.name || COALESCE(' · ' || e.note, ''), e.created_at, 'bank_account',
+           e.bank_account_id, NULL, NULL, 'expense', NULL, NULL, NULL, NULL
+    FROM expenses e JOIN expense_items ei ON ei.id = e.item_id
+    WHERE e.bank_account_id IS NOT NULL
+    UNION ALL
+    SELECT m.id, m.business_date, ABS(f.delta), m.method,
+           CASE m.kind WHEN 'owner_in' THEN 'Owner put money in'
+                       WHEN 'owner_out' THEN 'Owner took money out'
+                       WHEN 'other_income' THEN 'Other income'
+                       WHEN 'advance' THEN 'Advance · ' || st.name
+                       WHEN 'advance_back' THEN 'Advance paid back · ' || st.name
+                       ELSE 'Salary · ' || st.name END || COALESCE(' · ' || m.note, ''),
+           m.created_at,
+           CASE WHEN f.delta > 0 THEN 'owner_staff' ELSE 'bank_account' END,
+           CASE WHEN f.delta < 0 THEN m.bank_account_id END, NULL, NULL,
+           CASE WHEN f.delta > 0 THEN 'bank_account' ELSE 'owner_staff' END,
+           NULL, CASE WHEN f.delta > 0 THEN m.bank_account_id END, NULL, NULL
+    FROM money_movements m JOIN money_flow f ON f.id = m.id
+    LEFT JOIN staff st ON st.id = m.staff_id
+    WHERE m.bank_account_id IS NOT NULL AND f.delta <> 0
+)"""
+
+_DEPOSIT_SIDES = f"""
     SELECT t.id, t.business_date, t.amount, t.created_at,
            t.dest_kind AS kind,
            COALESCE(t.dest_vendor_id, t.dest_bank_account_id, t.dest_person_id) AS ref_id,
            'in' AS direction
-    FROM transfers t
-    WHERE t.dest_kind <> 'purchase'
+    FROM {MOVES} t
+    WHERE t.dest_kind NOT IN ('purchase', 'expense', 'owner_staff')
     UNION ALL
     SELECT t.id, t.business_date, t.amount, t.created_at,
            t.source_kind,
            COALESCE(t.source_bank_account_id, t.source_person_id, t.source_vendor_id), 'out'
-    FROM transfers t
-    WHERE t.source_kind <> 'online'
+    FROM {MOVES} t
+    WHERE t.source_kind NOT IN ('online', 'owner_staff')
 """
 
 _PLACE_NAMES = """
@@ -324,6 +357,7 @@ _LEDGER = text(
       CASE t.source_kind
         WHEN 'cashier_box' THEN 'Cashier box'
         WHEN 'online' THEN 'Customers (online)'
+        WHEN 'owner_staff' THEN 'Owner / staff'
         WHEN 'person' THEN sp.name
         WHEN 'vendor' THEN sv.name
         ELSE sb.name || ' · ' || sba.account_type || COALESCE(' (' || sba.label || ')', '')
@@ -333,10 +367,12 @@ _LEDGER = text(
         WHEN 'vendor' THEN dv.name
         WHEN 'person' THEN COALESCE(dp.name, t.dest_person_name)
         WHEN 'purchase' THEN 'Purchase (ac4)'
+        WHEN 'expense' THEN 'Expense'
+        WHEN 'owner_staff' THEN 'Owner / staff'
         ELSE db.name || ' · ' || dba.account_type || COALESCE(' (' || dba.label || ')', '')
       END AS to_label
     FROM ({_DEPOSIT_SIDES}) s
-    JOIN transfers t ON t.id = s.id
+    JOIN {MOVES} t ON t.id = s.id
     LEFT JOIN people sp ON sp.id = t.source_person_id
     LEFT JOIN vendors sv ON sv.id = t.source_vendor_id
     LEFT JOIN bank_accounts sba ON sba.id = t.source_bank_account_id
@@ -353,9 +389,9 @@ _LEDGER = text(
 )
 
 _NET_BEFORE = text(
-    """
+    f"""
     SELECT COALESCE(SUM(CASE WHEN dest_bank_account_id = :ref THEN amount ELSE -amount END), 0)
-    FROM transfers
+    FROM {MOVES} m
     WHERE business_date < :start
       AND (dest_bank_account_id = :ref OR source_bank_account_id = :ref)
     """
@@ -564,7 +600,9 @@ _EXPENSES_TOTAL = text(
 async def sales_report(
     db: AsyncSession, start: dt.date, end: dt.date, with_profit: bool
 ) -> SalesReportOut:
-    """Approved sales per day. For the owner, profit = sales − ac4 purchases − expenses."""
+    """Approved sales per day. For the owner, profit comes from the ledger: sales −
+    what the cylinders sold had cost − damaged/lost stock − expenses. Stock still in the godown
+    is not a cost yet."""
     params = {"start": start, "end": end}
     rows = [
         SalesReportRow(
@@ -598,5 +636,14 @@ async def sales_report(
     if with_profit:
         out.purchases = Decimal(await db.scalar(_PURCHASES_TOTAL, params) or 0)
         out.expenses = Decimal(await db.scalar(_EXPENSES_TOTAL, params) or 0)
-        out.profit = out.amount - out.purchases - out.expenses
+        books = await statements.profit_loss(db, start, end)
+        out.cost_of_sales = books.cost_of_sales
+        out.profit = books.net_profit
+        out.salaries = sum((x.amount for x in books.expenses if x.code == SALARIES), Decimal(0))
+        out.other_income = sum(
+            (x.amount for x in books.income if x.code == OTHER_INCOME), Decimal(0)
+        )
+        # What is left between gross and net profit once every other line is named.
+        named = out.other_income - out.expenses - out.salaries
+        out.stock_losses = books.gross_profit + named - books.net_profit
     return out

@@ -19,6 +19,8 @@ from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    BankAccount,
+    Cheque,
     CustomerBalance,
     DeliveryBalance,
     Expense,
@@ -40,7 +42,7 @@ from app.schemas.corrections import (
     StockEntryOut,
     TransferEdit,
 )
-from app.services import audit, day_lock, stock, transfers
+from app.services import audit, day_lock, ledger, stock, transfers
 
 STOCK_KINDS = ("ac4", "erv", "return", "intake")
 
@@ -75,6 +77,21 @@ class EntryOwnedBySale(Exception):
         )
 
 
+class EntryOwnedByCheque(Exception):
+    """The entry was made when a cheque cleared; undo that in the register instead."""
+
+    def __init__(self, cheque_no: str) -> None:
+        super().__init__(
+            f"this was made when cheque {cheque_no} cleared; undo it in the Cheques page"
+        )
+
+
+async def _guard_cheque(db: AsyncSession, entry_id: uuid.UUID) -> None:
+    number = await db.scalar(select(Cheque.cheque_no).where(Cheque.entry_id == entry_id))
+    if number is not None:
+        raise EntryOwnedByCheque(number)
+
+
 class InvalidEntry(Exception):
     pass
 
@@ -86,7 +103,7 @@ class StockWouldGoNegative(Exception):
 
 async def _guard_dates(db: AsyncSession, actor: User, *dates: dt.date) -> None:
     for d in set(dates):
-        await day_lock.ensure_open(db, d, actor)
+        await day_lock.ensure_unlocked(db, d, actor)
 
 
 async def _invoice_of(db: AsyncSession, sale_id: uuid.UUID | None) -> str | None:
@@ -251,7 +268,9 @@ async def _replace_stock_entry(
 async def edit_stock_entry(
     db: AsyncSession, entry_id: uuid.UUID, data: StockEntryEdit, actor: User
 ) -> StockEntryOut:
+    await stock.lock(db)  # before reading it: the same entry may be changing right now
     entry = await _get_stock_entry(db, entry_id)
+    day_lock.ensure_not_future(data.business_date)
     await _guard_dates(db, actor, entry.business_date, data.business_date)
     _check_lines(entry.kind, data.lines)
     invoice_no = data.invoice_no if entry.kind == "ac4" else None
@@ -275,7 +294,7 @@ async def edit_stock_entry(
         old=entry.model_dump(mode="json", include={"business_date", "invoice_no", "lines"}),
         new={**data.model_dump(mode="json", exclude={"reason"}), "reason": data.reason},
     )
-    await db.commit()
+    await ledger.commit(db)
     return await _get_stock_entry(db, entry_id)
 
 
@@ -313,6 +332,7 @@ async def _set_purchase_cost(
 async def delete_stock_entry(
     db: AsyncSession, entry_id: uuid.UUID, reason: str, actor: User
 ) -> None:
+    await stock.lock(db)  # before reading it: the same entry may be changing right now
     entry = await _get_stock_entry(db, entry_id)
     await _guard_dates(db, actor, entry.business_date)
     await _replace_stock_entry(db, entry, None, [], actor)
@@ -333,7 +353,7 @@ async def delete_stock_entry(
         },
         new={"reason": reason},
     )
-    await db.commit()
+    await ledger.commit(db)
 
 
 # ---------------------------------------------------------------- expenses
@@ -345,6 +365,7 @@ async def _load_expense(db: AsyncSession, expense_id: uuid.UUID) -> Expense:
         raise EntryNotFound()
     if row.sale_id is not None:
         raise EntryOwnedBySale(await _invoice_of(db, row.sale_id))
+    await _guard_cheque(db, row.id)
     return row
 
 
@@ -354,6 +375,7 @@ def _expense_snapshot(e: Expense) -> dict[str, Any]:
         "item_id": str(e.item_id),
         "amount": str(e.amount),
         "method": e.method,
+        "bank_account_id": str(e.bank_account_id) if e.bank_account_id else None,
         "note": e.note,
         "delivery_id": str(e.delivery_id) if e.delivery_id else None,
     }
@@ -363,6 +385,7 @@ async def edit_expense(
     db: AsyncSession, expense_id: uuid.UUID, data: ExpenseEdit, actor: User
 ) -> uuid.UUID:
     row = await _load_expense(db, expense_id)
+    day_lock.ensure_not_future(data.business_date)
     await _guard_dates(db, actor, row.business_date, data.business_date)
     if await db.get(ExpenseItem, data.item_id) is None:
         raise InvalidEntry("expense item not found")
@@ -370,7 +393,14 @@ async def edit_expense(
         person = await db.get(User, data.delivery_id)
         if person is None or person.role != "delivery":
             raise InvalidEntry("delivery person not found")
+    if data.bank_account_id and await db.get(BankAccount, data.bank_account_id) is None:
+        raise InvalidEntry("bank account not found")
     old = _expense_snapshot(row)
+    # A form that doesn't know about bank accounts leaves the one already recorded.
+    if "bank_account_id" in data.model_fields_set:
+        row.bank_account_id = data.bank_account_id
+    if data.method == "cash":
+        row.bank_account_id = None
     row.business_date = data.business_date
     row.item_id = data.item_id
     row.amount = data.amount
@@ -386,7 +416,7 @@ async def edit_expense(
         old=old,
         new={**_expense_snapshot(row), "reason": data.reason},
     )
-    await db.commit()
+    await ledger.commit(db)
     return expense_id
 
 
@@ -398,7 +428,7 @@ async def delete_expense(db: AsyncSession, expense_id: uuid.UUID, reason: str, a
     await audit.write(
         db, actor.id, "expense.delete", "expense", expense_id, old=old, new={"reason": reason}
     )
-    await db.commit()
+    await ledger.commit(db)
 
 
 # ---------------------------------------------------------------- deposits (transfers)
@@ -414,6 +444,7 @@ async def _load_transfer(db: AsyncSession, transfer_id: uuid.UUID) -> Transfer:
         raise EntryOwnedByRepayment()
     if row.dest_kind == "purchase":
         raise EntryOwnedByPurchase()
+    await _guard_cheque(db, row.id)
     return row
 
 
@@ -430,6 +461,7 @@ async def edit_transfer(
     db: AsyncSession, transfer_id: uuid.UUID, data: TransferEdit, actor: User
 ) -> uuid.UUID:
     row = await _load_transfer(db, transfer_id)
+    day_lock.ensure_not_future(data.business_date)
     await _guard_dates(db, actor, row.business_date, data.business_date)
     old = _transfer_snapshot(row)
     row.business_date = data.business_date
@@ -445,7 +477,7 @@ async def edit_transfer(
         old=old,
         new={**_transfer_snapshot(row), "reason": data.reason},
     )
-    await db.commit()
+    await ledger.commit(db)
     return transfer_id
 
 
@@ -459,7 +491,7 @@ async def delete_transfer(
     await audit.write(
         db, actor.id, "transfer.delete", "transfer", transfer_id, old=old, new={"reason": reason}
     )
-    await db.commit()
+    await ledger.commit(db)
 
 
 # ---------------------------------------------------------------- balance entries
@@ -505,6 +537,7 @@ async def _load_balance(
         raise EntryNotFound()
     if row.sale_id is not None:
         raise EntryOwnedBySale(await _invoice_of(db, row.sale_id))
+    await _guard_cheque(db, row.id)
     return row
 
 
@@ -522,6 +555,7 @@ async def edit_balance_entry(
     db: AsyncSession, party: str, entry_id: uuid.UUID, data: BalanceEntryEdit, actor: User
 ) -> uuid.UUID:
     row = await _load_balance(db, party, entry_id)
+    day_lock.ensure_not_future(data.entry_date)
     await _guard_dates(db, actor, row.entry_date, data.entry_date)
     old = _balance_snapshot(row)
     row.entry_date = data.entry_date
@@ -544,7 +578,7 @@ async def edit_balance_entry(
         old=old,
         new={**_balance_snapshot(row), "reason": data.reason},
     )
-    await db.commit()
+    await ledger.commit(db)
     return entry_id
 
 
@@ -565,4 +599,4 @@ async def delete_balance_entry(
         old=old,
         new={"reason": reason},
     )
-    await db.commit()
+    await ledger.commit(db)

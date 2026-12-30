@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import field_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -70,6 +70,16 @@ class Settings(BaseSettings):
     api_docs: bool | None = None
     # /metrics in production needs `Authorization: Bearer <METRICS_TOKEN>`; unset = off there.
     metrics_token: str | None = None
+
+    # Entries dated after today are refused (a typing slip like 2062); tests turn this on.
+    allow_future_dates: bool = False
+
+    @model_validator(mode="after")
+    def _own_secret_in_production(self) -> Settings:
+        # The default is public in the source code: anyone could sign themselves in with it.
+        if self.is_production and self.jwt_secret.startswith("dev-insecure"):
+            raise ValueError("set JWT_SECRET before running in production")
+        return self
 
     @property
     def is_production(self) -> bool:

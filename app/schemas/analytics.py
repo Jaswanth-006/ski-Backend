@@ -18,7 +18,7 @@ class EodOut(BaseModel):
     sales_total: Decimal  # sale value of the day's cylinders (incl. per-boy other sales)
     balance_total: Decimal  # left unpaid on the day's sales
     # Owner-only; null for office_admin (margins are hidden).
-    net_profit: Decimal | None  # sales − expenses (owner only)
+    net_profit: Decimal | None  # from the ledger, after the cost of what was sold (owner only)
 
 
 class CollectionPoint(BaseModel):

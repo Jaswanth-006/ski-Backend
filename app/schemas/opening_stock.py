@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import uuid
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
@@ -16,6 +17,8 @@ class OpeningStockLine(BaseModel):
     accessory_id: uuid.UUID | None = None
     condition: Literal["full", "empty"] | None = None  # cylinders only
     qty: int = Field(ge=0)
+    # What one costs (full cylinders, accessories). Left out: the cost saved before is kept.
+    unit_cost: Decimal | None = Field(default=None, ge=0, max_digits=12, decimal_places=2)
 
     @model_validator(mode="after")
     def _one_item(self) -> OpeningStockLine:
@@ -25,6 +28,8 @@ class OpeningStockLine(BaseModel):
             raise ValueError("a cylinder line needs full or empty")
         if self.accessory_id is not None:
             self.condition = None
+        if self.condition == "empty":
+            self.unit_cost = None  # empties belong to the oil company
         return self
 
 
@@ -44,6 +49,7 @@ class OpeningStockRow(BaseModel):
     condition: Literal["full", "empty"] | None
     label: str
     qty: int
+    unit_cost: Decimal | None = None
 
 
 class OpeningStockOut(BaseModel):

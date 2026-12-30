@@ -42,7 +42,7 @@ from app.schemas.sales import (
     SaleLineOut,
     SaleOut,
 )
-from app.services import audit, delivery_other_sales, pricing
+from app.services import audit, day_lock, delivery_other_sales, ledger, pricing, stock
 
 # Note prefix on the balance charge a sale writes for its uncollected part (reports match on it).
 SALE_CHARGE_NOTE = "sale balance (uncollected)"
@@ -69,6 +69,16 @@ class InsufficientStock(SaleError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(f"insufficient stock for {code}")
+
+
+class EmptiesAlreadyGone(SaleError):
+    """Undoing the sale would take back empties that have since been sent to the plant."""
+
+    def __init__(self, what: str) -> None:
+        super().__init__(
+            f"this sale's empties have already left stock: {what} would go below zero. "
+            "Correct the erv (empties sent) first"
+        )
 
 
 class ReconciliationFailed(SaleError):
@@ -159,15 +169,25 @@ async def create_and_post_sale(
 
     if await _is_closed(db, data.business_date):
         raise DayClosed()
-    sale = await _post(db, data, idempotency_key, actor)
-    await _commit(db)
+    try:
+        sale = await _post(db, data, idempotency_key, actor)
+        await ledger.commit(db)
+    except IntegrityError:
+        # The same sale sent twice at the same moment: the other one saved first.
+        await db.rollback()
+        saved = await db.scalar(select(Sale).where(Sale.idempotency_key == idempotency_key))
+        if saved is None:
+            raise
+        return await _build_sale_out(db, saved)
     return await _build_sale_out(db, sale)
 
 
 async def cancel_sale(db: AsyncSession, sale_id: uuid.UUID, reason: str, actor: User) -> SaleOut:
     sale = await _load_for_change(db, sale_id, actor)
+    before = await _lock_empties(db, sale)
     await _reverse(db, sale, reason, actor)
-    await db.commit()
+    await _check_empties(db, before)
+    await ledger.commit(db)
     return await _build_sale_out(db, sale)
 
 
@@ -184,25 +204,64 @@ async def replace_sale(
     if existing is not None:
         return await _build_sale_out(db, existing)
 
+    await db.scalar(select(Sale.id).where(Sale.id == sale_id).with_for_update())
+    # Sent twice at the same moment: this one waited on the lock while the other saved.
+    existing = await db.scalar(select(Sale).where(Sale.idempotency_key == idempotency_key))
+    if existing is not None:
+        return await _build_sale_out(db, existing)
     old = await _load_for_change(db, sale_id, actor)
     await _assert_day_open(db, data.business_date, actor)
+    before = await _lock_empties(db, old)
+    was = _received(await _build_sale_out(db, old))  # its route expenses go with it below
     await _reverse(db, old, reason, actor)
     new = await _post(db, data, idempotency_key, actor)
+    await _check_empties(db, before)  # after both: the corrected sale brings empties too
+    saved = await _build_sale_out(db, new)
     await audit.write(
         db,
         actor.id,
         "sale.edit",
         "sale",
         new.id,
-        old={"sale_id": str(old.id), "invoice_no": old.invoice_no},
-        new={"sale_id": str(new.id), "invoice_no": new.invoice_no, "reason": reason},
+        old={"sale_id": str(old.id), "invoice_no": old.invoice_no, "received": str(was)},
+        new={
+            "sale_id": str(new.id),
+            "invoice_no": new.invoice_no,
+            "received": str(_received(saved)),
+            "reason": reason,
+        },
     )
-    await _commit(db)
-    return await _build_sale_out(db, new)
+    await ledger.commit(db)
+    return saved
+
+
+def _received(sale: SaleOut) -> Decimal:
+    """Money the party really handed over: not what it still owes or spent on the route."""
+    return sale.cash_total + sale.upi_total + sale.online_total
+
+
+async def _lock_empties(db: AsyncSession, sale: Sale) -> dict[stock.StockKey, int]:
+    types = await db.scalars(
+        select(SaleLine.cylinder_type_id).where(SaleLine.sale_id == sale.id, SaleLine.empty_qty > 0)
+    )
+    return await stock.lock_stock(db, {(t, None, "empty") for t in types})
+
+
+async def _check_empties(db: AsyncSession, before: dict[stock.StockKey, int]) -> None:
+    try:
+        await stock.ensure_no_day_negative(db, before, {})
+    except stock.InsufficientStock as exc:
+        await db.rollback()
+        raise EmptiesAlreadyGone(exc.what) from exc
 
 
 async def _load_for_change(db: AsyncSession, sale_id: uuid.UUID, actor: User) -> Sale:
-    sale = await db.scalar(select(Sale).where(Sale.id == sale_id).with_for_update())
+    sale = await db.scalar(
+        select(Sale)
+        .where(Sale.id == sale_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if sale is None:
         raise SaleNotFound()
     if sale.status != "approved":
@@ -217,6 +276,7 @@ async def _reverse(db: AsyncSession, sale: Sale, reason: str, actor: User) -> No
     Its cash / UPI / online rows stay but every sheet, report and the cashier box only count
     approved sales, so they drop out with the status change.
     """
+    await stock.lock(db)
     lines = (await db.scalars(select(SaleLine).where(SaleLine.sale_id == sale.id))).all()
     note = f"cancelled · invoice {sale.invoice_no}"
     for line in lines:
@@ -282,18 +342,12 @@ async def _reverse(db: AsyncSession, sale: Sale, reason: str, actor: User) -> No
     await db.flush()
 
 
-async def _commit(db: AsyncSession) -> None:
-    try:
-        await db.commit()
-    except IntegrityError:
-        await db.rollback()
-        raise
-
-
 async def _post(
     db: AsyncSession, data: SaleCreate, idempotency_key: uuid.UUID, actor: User
 ) -> Sale:
     """Build and post a sale (no commit). The caller has already checked the day is open."""
+    await stock.lock(db)
+    day_lock.ensure_not_future(data.business_date)
     if data.delivery_id is not None:
         person = await db.get(User, data.delivery_id)
         if person is None or person.role != "delivery":

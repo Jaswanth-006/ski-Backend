@@ -42,13 +42,16 @@ async def list_entries(
     entity: str | None = None,
     entity_id: str | None = None,
     limit: int = 100,
+    before_id: int | None = None,
 ) -> list[AuditOut]:
     stmt = select(AuditLog, User.name).outerjoin(User, User.id == AuditLog.actor_id)
     if entity is not None:
         stmt = stmt.where(AuditLog.entity == entity)
     if entity_id is not None:
         stmt = stmt.where(AuditLog.entity_id == entity_id)
-    rows = (await db.execute(stmt.order_by(AuditLog.created_at.desc()).limit(limit))).all()
+    if before_id is not None:
+        stmt = stmt.where(AuditLog.id < before_id)
+    rows = (await db.execute(stmt.order_by(AuditLog.id.desc()).limit(limit))).all()
     return [
         AuditOut(
             id=log.id,
