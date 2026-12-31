@@ -67,7 +67,8 @@ async def test_ac4_cost_comes_out_of_the_vendor_balance(
 
         async def balance() -> dict[str, Any]:
             vendors = (await http.get("/v1/vendors?active=all", headers=admin)).json()
-            return next(x for x in vendors if x["id"] == vid)
+            row: dict[str, Any] = next(x for x in vendors if x["id"] == vid)
+            return row
 
         # A week earlier: 5000 deposited with the vendor from the cashier box.
         r = await http.post(
