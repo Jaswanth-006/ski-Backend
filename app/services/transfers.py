@@ -17,9 +17,9 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Bank, BankAccount, Person, Transfer, Vendor
+from app.db.models import Bank, BankAccount, Expense, Person, Transfer, Vendor
 from app.schemas.transfers import TransferCreate, TransferOut
-from app.services import audit
+from app.services import audit, ledger, money_movements
 
 
 class InvalidReference(Exception):
@@ -141,7 +141,7 @@ async def create_transfer(
         t.id,
         new={"amount": str(data.amount), "source": data.source_kind, "dest": data.dest_kind},
     )
-    await db.commit()
+    await ledger.commit(db)
     await db.refresh(t)
     return await _to_out(db, t)
 
@@ -223,6 +223,16 @@ async def bank_account_balances(db: AsyncSession) -> dict[uuid.UUID, Decimal]:
     for acc_id, total in out:
         if acc_id is not None:
             balances[acc_id] = balances.get(acc_id, Decimal(0)) - Decimal(total)
+    spent = await db.execute(
+        select(Expense.bank_account_id, func.sum(Expense.amount))
+        .where(Expense.bank_account_id.is_not(None))
+        .group_by(Expense.bank_account_id)
+    )
+    for acc_id, total in spent:
+        if acc_id is not None:
+            balances[acc_id] = balances.get(acc_id, Decimal(0)) - Decimal(total)
+    for acc_id, net in (await money_movements.bank_flows(db)).items():
+        balances[acc_id] = balances.get(acc_id, Decimal(0)) + net
     return balances
 
 

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_db, require_roles
 from app.db.models import User
-from app.schemas.day_sheet import DaySheetOut
+from app.schemas.day_sheet import DayClose, DaySheetOut
 from app.schemas.jobs import JobEnqueued
 from app.services import day_sheet as day_sheet_service
 from app.services import jobs as jobs_service
@@ -33,11 +33,18 @@ async def get_day_sheet(
 @router.post("/day-sheet/{on_date}/close", response_model=DaySheetOut)
 async def close_day(
     on_date: dt.date,
+    body: DayClose | None = None,
     current_user: User = Depends(require_roles("super_admin", "office_admin")),
     db: AsyncSession = Depends(get_db),
 ) -> DaySheetOut:
     try:
-        return await day_sheet_service.close_day(db, on_date, current_user)
+        return await day_sheet_service.close_day(
+            db,
+            on_date,
+            current_user,
+            counted_cash=body.counted_cash if body else None,
+            note=body.note if body else None,
+        )
     except day_sheet_service.DayAlreadyClosed as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail="the day is already closed") from exc
 

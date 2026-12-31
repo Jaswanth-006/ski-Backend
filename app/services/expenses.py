@@ -9,13 +9,17 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import CashLedger, Expense, ExpenseItem, User
+from app.db.models import BankAccount, CashLedger, Expense, ExpenseItem, User
 from app.schemas.expenses import ExpenseCreate, ExpenseOut
-from app.services import audit
+from app.services import audit, ledger
 
 
 class InvalidExpenseItem(Exception):
     """The referenced expense item does not exist."""
+
+
+class InvalidBankAccount(Exception):
+    """The bank account does not exist."""
 
 
 class InvalidDeliveryPerson(Exception):
@@ -29,11 +33,14 @@ async def create_expense(
         person = await db.get(User, data.delivery_id)
         if person is None or person.role != "delivery":
             raise InvalidDeliveryPerson(str(data.delivery_id))
+    if data.bank_account_id and await db.get(BankAccount, data.bank_account_id) is None:
+        raise InvalidBankAccount(str(data.bank_account_id))
     expense = Expense(
         business_date=data.business_date,
         item_id=data.item_id,
         amount=data.amount,
         method=data.method,
+        bank_account_id=data.bank_account_id,
         note=data.note,
         delivery_id=data.delivery_id,
         created_by=created_by,
@@ -56,7 +63,7 @@ async def create_expense(
         expense.id,
         new={"amount": str(data.amount), "method": data.method},
     )
-    await db.commit()
+    await ledger.commit(db)
 
     item_name = await db.scalar(select(ExpenseItem.name).where(ExpenseItem.id == data.item_id))
     delivery_name = (
@@ -71,6 +78,7 @@ async def create_expense(
         item_name=item_name or "—",
         amount=expense.amount,
         method=expense.method,
+        bank_account_id=expense.bank_account_id,
         note=expense.note,
         delivery_id=expense.delivery_id,
         delivery_name=delivery_name,
@@ -95,6 +103,7 @@ async def list_expenses(db: AsyncSession, on_date: dt.date | None = None) -> lis
             item_name=name,
             amount=e.amount,
             method=e.method,
+            bank_account_id=e.bank_account_id,
             note=e.note,
             delivery_id=e.delivery_id,
             delivery_name=delivery_name,

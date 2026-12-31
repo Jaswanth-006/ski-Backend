@@ -45,11 +45,13 @@ async def _cleanup() -> None:
 
 
 def _cyl_row(overview: dict[str, object], code: str) -> dict[str, int]:
-    return next(r for r in overview["cylinders"] if r["code"] == code)  # type: ignore[attr-defined]
+    row: dict[str, int] = next(r for r in overview["cylinders"] if r["code"] == code)  # type: ignore[attr-defined]
+    return row
 
 
 def _acc_row(overview: dict[str, object], name: str) -> dict[str, int]:
-    return next(r for r in overview["accessories"] if r["name"] == name)  # type: ignore[attr-defined]
+    row: dict[str, int] = next(r for r in overview["accessories"] if r["name"] == name)  # type: ignore[attr-defined]
+    return row
 
 
 async def test_accessory_catalog_and_ac4_erv_overview(

@@ -32,6 +32,8 @@ async def create_expense(
             raise HTTPException(
                 status.HTTP_404_NOT_FOUND, detail="delivery person not found"
             ) from exc
+        except expenses_service.InvalidBankAccount as exc:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid bank account") from exc
         except expenses_service.InvalidExpenseItem as exc:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid expense item") from exc
 

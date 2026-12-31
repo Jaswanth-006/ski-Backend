@@ -9,10 +9,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.schemas.sales import Amount
+
 
 class CustomerBalanceCreate(BaseModel):
     customer_id: uuid.UUID
-    amount: Decimal = Field(gt=0)
+    amount: Amount
     entry_date: dt.date
     kind: str  # 'charge' | 'repayment'
     note: str | None = Field(default=None, max_length=280)

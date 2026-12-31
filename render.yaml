@@ -9,7 +9,7 @@ services:
     plan: free
     region: singapore
     healthCheckPath: /livez
-    # Start command lives in the image CMD (Dockerfile): `alembic upgrade head && uvicorn …`.
+    # Start command lives in the image CMD (Dockerfile): `alembic upgrade head && python -m app.workers.post_ledger && uvicorn …`.
     # Do NOT set dockerCommand here — Render mangles the `&&`, exiting 127.
     envVars:
       - key: ENVIRONMENT

@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Price
 from app.schemas.pricing import PriceBulkItem, PriceOut
-from app.services import audit
+from app.services import audit, ledger
 
 
 class InvalidCylinderType(Exception):
@@ -99,7 +99,7 @@ async def set_price(
             f"{cylinder_type_id}:{effective_date}",
             new={"unit_price": str(unit_price), "effective_date": str(effective_date)},
         )
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidCylinderType(str(cylinder_type_id)) from exc
@@ -123,7 +123,7 @@ async def set_prices_bulk(
             str(effective_date),
             new={"effective_date": str(effective_date), "count": len(items)},
         )
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidCylinderType("one or more cylinder types are invalid") from exc

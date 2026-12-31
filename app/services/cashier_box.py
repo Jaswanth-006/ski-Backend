@@ -2,10 +2,12 @@
 
 The cashier box is a single running cash-in-hand balance that carries across days:
     balance = (cash + UPI collected) + balance repayments + money put into the box
-              − expenses − box-sourced deposits.
+              − expenses − box-sourced deposits
+              ± starting cash, owner's money, staff advances and salaries.
 
-Route expenses entered with a sale (expenses.sale_id) are left out: the delivery boy spent that
-cash before handing in, so it never reached the box.
+Expenses paid straight from a bank account never touch the box. Route expenses entered with a
+sale (expenses.sale_id) are left out: the delivery boy spent that cash before handing in, so it
+never reached the box.
 It is derived, so today's closing is automatically tomorrow's opening. Sales records stay
 immutable; the box only reflects them plus deposits out.
 """
@@ -27,7 +29,7 @@ _COLLECTED = text(
 )
 _EXPENSES = text(
     "SELECT COALESCE(SUM(amount), 0) FROM expenses "
-    "WHERE sale_id IS NULL AND business_date <= :bound"
+    "WHERE sale_id IS NULL AND bank_account_id IS NULL AND business_date <= :bound"
 )
 # Money delivery boys and customers paid back on their balance.
 _REPAID = text(
@@ -69,6 +71,14 @@ _CASH_EXPENSES = text(
     "WHERE method = 'cash' AND sale_id IS NULL AND business_date <= :bound"
 )
 
+# Starting cash, owner's money, staff advances and salaries that went through the box.
+_OTHER = text(
+    "SELECT COALESCE(SUM(delta) FILTER (WHERE delta > 0), 0) AS money_in, "
+    "COALESCE(-SUM(delta) FILTER (WHERE delta < 0), 0) AS money_out, "
+    "COALESCE(SUM(delta) FILTER (WHERE method = 'cash'), 0) AS notes "
+    "FROM money_flow WHERE bank_account_id IS NULL AND business_date <= :bound"
+)
+
 
 async def _cumulative(db: AsyncSession, bound: dt.date) -> dict[str, Decimal]:
     """Totals for every business date up to and including ``bound``."""
@@ -85,19 +95,30 @@ async def _cumulative(db: AsyncSession, bound: dt.date) -> dict[str, Decimal]:
     cash_repaid = Decimal(await db.scalar(_REPAID, {**params, "method": "cash"}) or 0)
     received = Decimal(await db.scalar(_RECEIVED, {**params, "method": None}) or 0)
     cash_received = Decimal(await db.scalar(_RECEIVED, {**params, "method": "cash"}) or 0)
+    other = (await db.execute(_OTHER, params)).one()
     return {
+        "other_in": other.money_in,
+        "other_out": other.money_out,
         "collected": collected,
         "repaid": repaid,
         "expenses": expenses,
         "deposits": deposits,
         "upi_to_bank": sale_upi_out,
         "received": received,
-        "closing": collected + repaid + received - expenses - deposits - sale_upi_out,
+        "closing": collected
+        + repaid
+        + received
+        + other.money_in
+        - expenses
+        - deposits
+        - sale_upi_out
+        - other.money_out,
         "cash_collected": cash_collected,
         "cash_repaid": cash_repaid,
         "hand_cash_closing": cash_collected
         + cash_repaid
         + cash_received
+        + other.notes
         - cash_expenses
         - cash_deposits,
     }
@@ -115,6 +136,8 @@ async def cashier_box(db: AsyncSession, on_date: dt.date) -> CashierBoxOut:
         deposited=cur["deposits"] - prev["deposits"],
         upi_to_bank=cur["upi_to_bank"] - prev["upi_to_bank"],
         received=cur["received"] - prev["received"],
+        other_in=cur["other_in"] - prev["other_in"],
+        other_out=cur["other_out"] - prev["other_out"],
         closing=cur["closing"],
         hand_cash_opening=prev["hand_cash_closing"],
         hand_cash_collected=cur["cash_collected"] - prev["cash_collected"],

@@ -51,6 +51,7 @@ async def set_opening_stock(
     db: AsyncSession = Depends(get_db),
 ) -> OpeningStockOut:
     """Owner: set the stock on hand at the start of ``as_of`` (replaces the saved one)."""
+    day_lock.ensure_not_future(body.as_of)
     try:
         return await opening_service.set_opening(
             db, body.as_of, body.lines, current_user, body.reason
@@ -187,6 +188,7 @@ async def upsert_stock_load(
     db: AsyncSession = Depends(get_db),
 ) -> StockLoadOut:
     """Record how many cylinders a driver loaded out (and returned) for a date."""
+    await day_lock.ensure_open(db, body.business_date, current_user)
     try:
         return await stock_loads_service.upsert_load(db, body, current_user.id)
     except stock_loads_service.InvalidReference as exc:

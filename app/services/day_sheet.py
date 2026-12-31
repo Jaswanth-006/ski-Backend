@@ -66,13 +66,14 @@ _AGENCY_EXP_SQL = text(
 
 _EXP_BY_DRIVER_SQL = text(
     "SELECT delivery_id, COALESCE(SUM(amount), 0) AS expense, "
-    "COALESCE(SUM(amount) FILTER (WHERE sale_id IS NOT NULL), 0) AS route "
+    "COALESCE(SUM(amount) FILTER (WHERE sale_id IS NOT NULL), 0) AS route, "
+    "COALESCE(SUM(amount) FILTER (WHERE bank_account_id IS NOT NULL), 0) AS bank "
     "FROM expenses "
     "WHERE business_date = :on_date AND delivery_id IS NOT NULL GROUP BY delivery_id"
 )
-_ROUTE_EXP_SQL = text(
+_NOT_FROM_BOX_SQL = text(
     "SELECT COALESCE(SUM(amount), 0) FROM expenses "
-    "WHERE business_date = :on_date AND sale_id IS NOT NULL"
+    "WHERE business_date = :on_date AND (sale_id IS NOT NULL OR bank_account_id IS NOT NULL)"
 )
 
 _DENOM_SQL = text(
@@ -116,6 +117,18 @@ _DRIVERS = text(
 )
 
 
+_CASH_COUNT = text("SELECT counted, note FROM cash_counts WHERE business_date = :on_date")
+_SAVE_COUNT = text(
+    """
+    INSERT INTO cash_counts (business_date, counted, expected, note, counted_by)
+    VALUES (:on_date, :counted, :expected, :note, :by)
+    ON CONFLICT (business_date) DO UPDATE SET counted = EXCLUDED.counted,
+        expected = EXCLUDED.expected, note = EXCLUDED.note,
+        counted_by = EXCLUDED.counted_by, counted_at = now()
+    """
+)
+
+
 async def get_day_sheet(db: AsyncSession, on_date: dt.date) -> DaySheetOut:
     status = await db.get(DaySheetStatus, on_date)
 
@@ -137,6 +150,7 @@ async def get_day_sheet(db: AsyncSession, on_date: dt.date) -> DaySheetOut:
     exp_rows = (await db.execute(_EXP_BY_DRIVER_SQL, {"on_date": on_date})).mappings().all()
     expense_by_driver = {r["delivery_id"]: Decimal(r["expense"]) for r in exp_rows}
     route_by_driver = {r["delivery_id"]: Decimal(r["route"]) for r in exp_rows}
+    bank_by_driver = {r["delivery_id"]: Decimal(r["bank"]) for r in exp_rows}
     balance_by_driver = await delivery_balances.charges_on(db, on_date)
 
     rows: list[DaySheetRow] = []
@@ -150,8 +164,8 @@ async def get_day_sheet(db: AsyncSession, on_date: dt.date) -> DaySheetOut:
         expense = expense_by_driver.get(d["id"], Decimal(0))
         route = route_by_driver.get(d["id"], Decimal(0))
         balance = balance_by_driver.get(d["id"], Decimal(0))
-        # Route expenses were spent before handing in, so only the others come off.
-        net = cash + upi - (expense - route)
+        # Route expenses were spent before handing in and bank-paid ones never touched the box.
+        net = cash + upi - (expense - route - bank_by_driver.get(d["id"], Decimal(0)))
         notes = denom_by_driver.get(d["id"], {})
         loaded, returned = loads.get(d["id"], (0, 0))
         rows.append(
@@ -242,8 +256,9 @@ async def get_day_sheet(db: AsyncSession, on_date: dt.date) -> DaySheetOut:
         route_expense=sum((r.route_expense for r in rows), Decimal(0)),
     )
     expenses_total = Decimal(await db.scalar(_EXP_SQL, {"on_date": on_date}) or 0)
-    route_total = Decimal(await db.scalar(_ROUTE_EXP_SQL, {"on_date": on_date}) or 0)
-    cashier_opening, cashier_closing = await cashier_box.opening_closing(db, on_date)
+    not_from_box = Decimal(await db.scalar(_NOT_FROM_BOX_SQL, {"on_date": on_date}) or 0)
+    box = await cashier_box.cashier_box(db, on_date)
+    cash_count = (await db.execute(_CASH_COUNT, {"on_date": on_date})).first()
     opening_stock, closing_stock = await stock_loads.warehouse_opening_closing(db, on_date)
     stock = StockSummary(
         opening=opening_stock,
@@ -263,17 +278,28 @@ async def get_day_sheet(db: AsyncSession, on_date: dt.date) -> DaySheetOut:
         rows=rows,
         totals=totals,
         expenses_total=expenses_total,
-        net=totals.total - (expenses_total - route_total),
+        net=totals.total - (expenses_total - not_from_box),
         denomination_totals=denomination_totals,
-        cashier_opening=cashier_opening,
-        cashier_closing=cashier_closing,
+        cashier_opening=box.opening,
+        cashier_closing=box.closing,
         stock=stock,
         agency_expenses=agency,
         agency_expense_total=sum((a.amount for a in agency), Decimal(0)),
+        expected_cash=box.hand_cash_closing,
+        counted_cash=cash_count.counted if cash_count else None,
+        cash_note=cash_count.note if cash_count else None,
     )
 
 
-async def close_day(db: AsyncSession, on_date: dt.date, actor: User) -> DaySheetOut:
+async def close_day(
+    db: AsyncSession,
+    on_date: dt.date,
+    actor: User,
+    counted_cash: Decimal | None = None,
+    note: str | None = None,
+) -> DaySheetOut:
+    """Lock the day. A counted amount that differs from the expected notes is saved as it is
+    (nothing is written off) and raises an alert until it is explained."""
     status = await db.get(DaySheetStatus, on_date)
     if status is not None and status.is_closed:
         raise DayAlreadyClosed()
@@ -288,9 +314,22 @@ async def close_day(db: AsyncSession, on_date: dt.date, actor: User) -> DaySheet
         status.closed_by = actor.id
         status.closed_at = now
 
-    await audit.write(
-        db, actor.id, "daysheet.close", "day_sheet", str(on_date), new={"closed_by": actor.name}
-    )
+    closed = {"closed_by": actor.name}
+    if counted_cash is not None:
+        expected = (await cashier_box.cashier_box(db, on_date)).hand_cash_closing
+        await db.execute(
+            _SAVE_COUNT,
+            {
+                "on_date": on_date,
+                "counted": counted_cash,
+                "expected": expected,
+                "note": note,
+                "by": actor.id,
+            },
+        )
+        closed |= {"counted": str(counted_cash), "expected": str(expected), "note": note or ""}
+
+    await audit.write(db, actor.id, "daysheet.close", "day_sheet", str(on_date), new=closed)
     await db.commit()
     return await get_day_sheet(db, on_date)
 

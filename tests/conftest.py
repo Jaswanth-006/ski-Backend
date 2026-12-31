@@ -19,6 +19,7 @@ from app.db.models import (
     AuditLog,
     CashDenomination,
     CashLedger,
+    Cheque,
     CustomerBalance,
     DaySheetStatus,
     DeliveryBalance,
@@ -26,6 +27,7 @@ from app.db.models import (
     Expense,
     ExpenseItem,
     Job,
+    MoneyMovement,
     Price,
     RefreshToken,
     Sale,
@@ -40,6 +42,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+settings.allow_future_dates = True  # tests use far-off dates so they never meet real ones
 
 TEST_ADMIN_PHONE = "7000000000"
 TEST_OFFICE_PHONE = "7000000001"
@@ -81,7 +85,9 @@ async def _purge_users(session: AsyncSession, ids: Sequence[uuid.UUID]) -> None:
     await session.execute(delete(StockLoad).where(StockLoad.created_by.in_(ids)))
     await session.execute(delete(StockLedger).where(StockLedger.created_by.in_(ids)))
     await session.execute(delete(Price).where(Price.created_by.in_(ids)))
+    await session.execute(delete(Cheque).where(Cheque.created_by.in_(ids)))
     await session.execute(delete(Transfer).where(Transfer.created_by.in_(ids)))
+    await session.execute(delete(MoneyMovement).where(MoneyMovement.created_by.in_(ids)))
     await session.execute(
         delete(Expense).where(or_(Expense.created_by.in_(ids), Expense.delivery_id.in_(ids)))
     )

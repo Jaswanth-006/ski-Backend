@@ -29,7 +29,7 @@ from app.schemas.stock import (
     ReturnLine,
     StockOverview,
 )
-from app.services import audit
+from app.services import audit, ledger
 
 
 class InvalidReference(Exception):
@@ -82,7 +82,7 @@ _LOWEST = text(
     SELECT COALESCE(MIN(c), 0) FROM (SELECT SUM(s) OVER (ORDER BY d) AS c FROM daily) r
     """
 )
-_LOCK = text("SELECT pg_advisory_xact_lock(hashtext(:k))")
+_LOCK = text("SELECT pg_advisory_xact_lock(hashtext('stock'))")
 _NAME = text(
     "SELECT COALESCE((SELECT label FROM cylinder_types WHERE id = CAST(:cyl AS uuid)), "
     "(SELECT name FROM accessories WHERE id = CAST(:acc AS uuid)), 'item')"
@@ -96,12 +96,21 @@ def _params(key: StockKey) -> dict[str, str | None]:
     return {"cyl": str(cyl) if cyl else None, "acc": str(acc) if acc else None, "cond": cond}
 
 
+async def lock(db: AsyncSession) -> None:
+    """One stock change at a time, until this transaction ends.
+
+    Call it before reading what is about to change. Two entries then can't take the same last
+    cylinder, undo the same entry twice, or wait on each other's items for ever.
+    """
+    await db.execute(_LOCK)
+
+
 async def lock_stock(db: AsyncSession, keys: set[StockKey]) -> dict[StockKey, int]:
-    """Lock each item's stock for this transaction (so two entries can't both take the last
-    empties) and return the lowest level any day reaches now, to compare after the change."""
+    """Lock the stock and return the lowest level any day reaches now for each item, to
+    compare after the change."""
+    await lock(db)
     lowest: dict[StockKey, int] = {}
-    for key in sorted(keys, key=str):  # one order everywhere: no deadlocks
-        await db.execute(_LOCK, {"k": f"stock:{key[0]}:{key[1]}:{key[2]}"})
+    for key in keys:
         lowest[key] = int(await db.scalar(_LOWEST, _params(key)) or 0)
     return lowest
 
@@ -143,6 +152,7 @@ async def record_ac4(
     bd = business_date or business_today()
     if purchase is not None and await db.get(Vendor, purchase.vendor_id) is None:
         raise InvalidReference("invalid vendor")
+    await lock(db)
     entry_id = uuid.uuid4()  # groups this entry's rows for later edit / delete
     try:
         for line in cylinders:
@@ -205,7 +215,7 @@ async def record_ac4(
                 ],
             },
         )
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidReference("one or more cylinder types or accessories are invalid") from exc
@@ -252,7 +262,7 @@ async def record_erv(
                 ]
             },
         )
-        await db.commit()
+        await ledger.commit(db)
     except InsufficientStock:
         await db.rollback()
         raise
@@ -325,7 +335,7 @@ async def record_return(
                 ]
             },
         )
-        await db.commit()
+        await ledger.commit(db)
     except InsufficientStock:
         await db.rollback()
         raise

@@ -6,6 +6,9 @@ from app.db import models  # noqa: F401  (registers tables on Base.metadata)
 from app.db.base import Base
 
 EXPECTED_TABLES = {
+    "staff",
+    "cheques",
+    "money_movements",
     "users",
     "refresh_tokens",
     "cylinder_types",

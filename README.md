@@ -4,9 +4,8 @@ System of record for Ski — FastAPI (Python 3.12). One image serves the API pro
 Celery worker process type arrives in Phase 0-F). See the PRDs in the parent `IOC/`
 workspace: `00-MAIN-PRD`, `01-BACKEND-PRD`, `04-IMPLEMENTATION-PLAN`.
 
-> **Status: Phase 0-A (Foundations — Repos & CI/CD).** Skeleton only: the app boots,
-> exposes health probes, and CI runs lint → typecheck → test → build green. Schema,
-> auth, and business features land in later phases.
+> **Status:** in use. Sales, stock, cash, banking, reports, double-entry accounts, alerts and
+> bank statement matching. Live setup, updates and backups: [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Requirements
 - Python 3.12
@@ -32,7 +31,7 @@ docker compose up -d postgres      # local Postgres 16 (see docker-compose.yml)
 alembic upgrade head               # build the schema + seed cylinder types & super_admin
 alembic downgrade base             # tear it all down (migrations are reversible)
 ```
-Schema is defined as ORM models in `app/db/models.py` (14 v1 tables; `jobs` lands in Phase 0-F)
+Schema is defined as ORM models in `app/db/models.py`
 and built by the Alembic migrations in `migrations/versions/`. The DB URL is read from
 `DATABASE_URL` (never from `alembic.ini`). The seed creates the Indane cylinder varieties and one
 `super_admin` (`SEED_ADMIN_PHONE` / `SEED_ADMIN_PASSWORD` — **rotate the password after first login**).
@@ -82,9 +81,18 @@ GitHub Environment. Until it's set, the step is a green no-op so `main` stays gr
 ## Layout
 ```
 app/
-  main.py          # FastAPI factory + /livez /readyz
-  core/config.py   # env-driven settings (pydantic-settings)
-tests/             # smoke tests
+  main.py            # FastAPI factory + /livez /readyz
+  core/              # settings, security, logging
+  db/                # ORM models and sessions
+  api/routes/        # one file per area; roles are checked here
+  schemas/           # request and response shapes
+  services/          # the rules of the business
+    ledger/          # double-entry accounts, statements, ICAI year-end format
+    alerts/          # one file per area of checks
+    bank_matching/   # reads statements and matches them
+  workers/           # Celery app, post_ledger
+migrations/versions/ # Alembic
+tests/
 ```
 
 ## Phase 8 — Cash, Banking & Reporting (post-v1)
@@ -100,3 +108,26 @@ New domains (see `04-IMPLEMENTATION-PLAN.md` Phase 8):
 
 Migrations `0004`–`0006`. Run `alembic upgrade head`. Regenerate the contract after any API change:
 `python scripts/export_openapi.py`, then `npm run gen:api` in the frontend.
+
+## Accounts, alerts and bank matching
+
+- **Ledger.** Database triggers note every changed sale, expense, deposit, stock or due.
+  `ledger.commit(db)` posts them to the journal in the same transaction, so a change and its accounts
+  are saved together or not at all. The journal is never edited: a correction adds a reversal.
+  Code that changes money must end with `ledger.commit(db)`, not `db.commit()`.
+- **Money that is not a sale or expense** (`/v1/money-movements`, `/v1/staff`): starting cash, the
+  owner's money in and out, other income, advances and salaries.
+- **Stock lock.** Anything that changes stock calls `stock.lock(db)` before it reads what it will
+  change. Two people then can't sell the last cylinder, undo one entry twice, or block each other.
+- **Cheques** (`/v1/cheques`): given and received. Nothing reaches the books until a cheque clears;
+  the entry it then makes can be changed only from the cheque register.
+- **Alerts** (`/v1/alerts`): checked when the app is opened. Each says what is wrong and how to fix it.
+  `alerts/changes.py` watches for hidden changes: a sale edited to show less money received, a stock
+  count lowered by hand, and entries the office dates days back.
+- **Bank matching** (`/v1/bank-matching`): reads CSV, .xlsx and old .xls statements of any number of accounts.
+  Same amount within three days, then day totals; what is left is for a person.
+- **Year end** (`/v1/accounting/annual/{start_year}`): balance sheet and profit and loss in the ICAI
+  format for non-corporate entities. Not covered: GST, cylinder deposits, depreciation, loans, tax.
+
+Migrations `0031`-`0035`. Existing records are posted by `python -m app.workers.post_ledger`, which the
+Docker image runs on start.

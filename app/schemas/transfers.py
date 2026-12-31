@@ -14,13 +14,15 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from app.schemas.sales import Amount
+
 SourceKind = Literal["cashier_box", "bank_account", "person"]
 DestKind = Literal["vendor", "person", "bank_account", "cashier_box"]
 
 
 class TransferCreate(BaseModel):
     business_date: dt.date
-    amount: Decimal = Field(gt=0)
+    amount: Amount
     source_kind: SourceKind
     source_bank_account_id: uuid.UUID | None = None
     source_person_id: uuid.UUID | None = None

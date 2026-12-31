@@ -77,6 +77,8 @@ def _http_error(exc: sales_service.SaleError) -> HTTPException:
         return HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))
     if isinstance(exc, sales_service.InsufficientStock):
         return HTTPException(status.HTTP_409_CONFLICT, detail=f"insufficient stock for {exc.code}")
+    if isinstance(exc, sales_service.EmptiesAlreadyGone):
+        return HTTPException(status.HTTP_409_CONFLICT, detail=str(exc))
     if isinstance(exc, sales_service.ReconciliationFailed):
         return HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail={"flags": exc.flags})
     return HTTPException(status.HTTP_400_BAD_REQUEST, detail=str(exc))

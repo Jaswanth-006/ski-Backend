@@ -16,7 +16,7 @@ from app.schemas.customer_balances import (
     CustomerBalanceEntryOut,
     CustomerBalanceSummaryOut,
 )
-from app.services import audit, transfers
+from app.services import audit, ledger, transfers
 
 
 class InvalidCustomer(Exception):
@@ -78,7 +78,7 @@ async def create_entry(
         },
     )
     try:
-        await db.commit()
+        await ledger.commit(db)
     except IntegrityError as exc:
         await db.rollback()
         raise InvalidCustomer(str(data.customer_id)) from exc

@@ -93,6 +93,7 @@ class ExpenseEdit(Reason):
     item_id: uuid.UUID
     amount: Decimal = Field(gt=0)
     method: Literal["cash", "digital"]
+    bank_account_id: uuid.UUID | None = None  # digital: paid from this account
     note: str | None = Field(default=None, max_length=500)
     delivery_id: uuid.UUID | None = None
 
